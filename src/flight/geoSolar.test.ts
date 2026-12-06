@@ -19,12 +19,14 @@ test('computeSolarPosition gives positive sun elevation at local solar noon and 
 });
 
 test('antipodal cities (New York vs Tokyo) reflect opposing day/night lighting at same UTC time', () => {
-  const utc = new Date(Date.UTC(2026, 11, 6, 12, 30, 0)); // 12:30 UTC -> ~07:30 EST dawn NY, ~21:30 JST night Tokyo
+  const utc = new Date(Date.UTC(2026, 11, 6, 15, 30, 0)); // 15:30 UTC -> morning in NY, midnight night in Tokyo
   const ny = computeAtmosphereFromLive(40.71, -74.01, utc, null);
   const tokyo = computeAtmosphereFromLive(35.68, 139.76, utc, null);
 
   assert.ok(ny.elevationDeg > tokyo.elevationDeg + 30);
   assert.ok(tokyo.starOpacity > ny.starOpacity);
+  assert.ok(ny.sunIntensity > tokyo.sunIntensity * 3, `Expected NY day (${ny.sunIntensity}) >> Tokyo night (${tokyo.sunIntensity})`);
+  assert.ok(tokyo.sunIntensity >= 0.2 && tokyo.sunIntensity <= 0.45);
 });
 
 test('decodeWmoWeather classifies clear, fog, rain, snow, and storm codes', () => {
