@@ -6,7 +6,7 @@ import {
   Pause,
   RotateCcw,
   Eye,
-  SlidersHorizontal,
+  Shuffle,
   CloudSun,
   Radio,
   Plane,
@@ -16,9 +16,11 @@ import {
 } from 'lucide-react';
 import type {
   AircraftState,
+  AirportRunwaySpawn,
   AtcRadioMessage,
   CameraViewMode,
   CockpitControlId,
+  AutopilotMode,
   LiveAtmosphereState,
   LiveTrafficFlight,
 } from '../flight/types';
@@ -27,21 +29,26 @@ import { KNOTS_PER_MACH } from '../flight/physics';
 import { OpenSatelliteRadar } from './OpenSatelliteRadar';
 
 interface FlightHudProps {
-  destinationTitle: string;
+  activeRunway: AirportRunwaySpawn;
   telemetry: AircraftState;
   cameraMode: CameraViewMode;
+  autopilotMode: AutopilotMode;
+  autopilotStatus: string;
   atmosphere: LiveAtmosphereState;
   muted: boolean;
   radarExpanded: boolean;
+  isCrashing: boolean;
   liveTraffic: LiveTrafficFlight[];
   trafficMarkers: ScreenTrafficMarker[];
   atcLog: AtcRadioMessage[];
   hoveredControl: { controlId: CockpitControlId; label: string } | null;
   wakeBanner: string | null;
+  runwayAlert: string | null;
   trafficDrawerOpen: boolean;
   horizonRef: React.RefObject<HTMLDivElement | null>;
   onTriggerAfterburner: () => void;
   onCockpitControl: (id: CockpitControlId) => void;
+  onToggleAutopilot: (target: 'cruise' | 'land') => void;
   onToggleCamera: () => void;
   onToggleMute: () => void;
   onToggleRadar: () => void;
@@ -49,25 +56,30 @@ interface FlightHudProps {
   onInterceptFlight: (flight: LiveTrafficFlight) => void;
   onPause: () => void;
   onReset: () => void;
-  onOpenBriefing: () => void;
+  onRollRunway: () => void;
 }
 
 export const FlightHud: React.FC<FlightHudProps> = ({
-  destinationTitle,
+  activeRunway,
   telemetry,
   cameraMode,
+  autopilotMode,
+  autopilotStatus,
   atmosphere,
   muted,
   radarExpanded,
+  isCrashing,
   liveTraffic,
   trafficMarkers,
   atcLog,
   hoveredControl,
   wakeBanner,
+  runwayAlert,
   trafficDrawerOpen,
   horizonRef,
   onTriggerAfterburner,
   onCockpitControl,
+  onToggleAutopilot,
   onToggleCamera,
   onToggleMute,
   onToggleRadar,
@@ -75,18 +87,74 @@ export const FlightHud: React.FC<FlightHudProps> = ({
   onInterceptFlight,
   onPause,
   onReset,
-  onOpenBriefing,
+  onRollRunway,
 }) => {
-  const mach = (telemetry.speedKnots / KNOTS_PER_MACH).toFixed(2);
+  const machNum = telemetry.speedKnots / KNOTS_PER_MACH;
+  const mach = machNum.toFixed(2);
   const afterburnerActive = telemetry.afterburnerTimer > 0;
   const sys = telemetry.systems;
   const latestAtc = atcLog[0] ?? null;
 
-  // GPWS Terrain Pull-Up Alert
+  // Unobstructed Black-Box Crash Ticker during 3D cinematic crash sequence
+  if (isCrashing) {
+    const crash = telemetry.crashReport;
+    return (
+      <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-5 select-none">
+        <div className="mx-auto flex items-center gap-2 rounded-lg border border-rose-500/80 bg-[#140a0d]/92 px-4 py-1.5 font-mono text-xs font-bold tracking-wider text-rose-200 shadow-2xl">
+          <AlertTriangle className="h-4 w-4 text-rose-400" />
+          MAYDAY · BLACK-BOX FLIGHT DATA RECORDER ACTIVE
+        </div>
+
+        <div className="mx-auto w-full max-w-2xl rounded-xl border border-rose-500/60 bg-[#080c12]/90 px-5 py-3 shadow-2xl">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div
+                className="text-base font-bold tracking-wide text-rose-300"
+                style={{ fontFamily: 'var(--font-display)' }}
+              >
+                {crash?.title ?? 'AIRCRAFT IMPACT'}
+              </div>
+              <div className="font-mono text-xs text-slate-300">
+                {crash?.rootFactor ?? crash?.detail}
+              </div>
+            </div>
+            <div className="flex items-center gap-4 font-mono text-xs tabular-nums">
+              <div className="text-right">
+                <div className="text-[10px] text-slate-400">IMPACT SPD</div>
+                <div className="font-bold text-amber-300">{crash?.impactSpeedKts ?? 0} KT</div>
+              </div>
+              <div className="text-right">
+                <div className="text-[10px] text-slate-400">PEAK LOAD</div>
+                <div className="font-bold text-rose-400">{crash?.gLoad ?? 1.0} G</div>
+              </div>
+              <div className="text-right">
+                <div className="text-[10px] text-slate-400">ATTITUDE</div>
+                <div className="font-bold text-slate-200">
+                  {crash?.impactPitchDeg ?? 0}° / {crash?.impactRollDeg ?? 0}°
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Military Master Caution / Warning Logic
+  const stallSpeed = 138 - sys.flapsStep * 19;
   const pullUpAlert =
     !telemetry.onGround &&
     telemetry.aglFt < 320 &&
     telemetry.verticalSpeedFpm < -650 &&
+    !sys.gearDown &&
+    !sys.cautionSilenced;
+  const stallAlert = !telemetry.onGround && telemetry.speedKnots < stallSpeed;
+  const overspeedAlert = !telemetry.onGround && telemetry.speedKnots > 1380;
+  const bingoFuelAlert = telemetry.fuelLbs < 1600;
+  const gearWarnAlert =
+    !telemetry.onGround &&
+    telemetry.aglFt < 450 &&
+    telemetry.speedKnots < 185 &&
     !sys.gearDown &&
     !sys.cautionSilenced;
 
@@ -189,12 +257,56 @@ export const FlightHud: React.FC<FlightHudProps> = ({
         </svg>
       </div>
 
-      {/* GPWS Terrain / Pull-Up Alert OR Interactive Cockpit Hover Prompt OR Jet Wake Advisory */}
+      {/* Top-Center Military Advisories, GPWS Alerts, Hover & Runway Rollout Cue */}
       <div className="pointer-events-none fixed left-1/2 top-4 -translate-x-1/2 flex flex-col items-center gap-1.5">
         {pullUpAlert && (
-          <div className="flex items-center gap-2 rounded-lg border border-rose-500 bg-rose-950/90 px-4 py-1.5 font-mono text-xs font-bold tracking-wider text-rose-200 shadow-xl animate-pulse">
+          <div className="flex items-center gap-2 rounded-lg border border-rose-500 bg-rose-950/95 px-4 py-1.5 font-mono text-xs font-bold tracking-wider text-rose-200 shadow-xl">
             <AlertTriangle className="h-4 w-4 text-rose-400" />
             TERRAIN · PULL UP
+          </div>
+        )}
+        {stallAlert && (
+          <div className="flex items-center gap-2 rounded-lg border border-rose-500 bg-rose-950/95 px-3.5 py-1 font-mono text-xs font-bold tracking-wider text-rose-200 shadow-xl">
+            STALL WARNING · LOWER NOSE / ADD POWER
+          </div>
+        )}
+        {overspeedAlert && (
+          <div className="rounded-lg border border-amber-500 bg-[#231407]/95 px-3.5 py-1 font-mono text-xs font-bold tracking-wider text-amber-300 shadow-xl">
+            MACH LIMIT · REDUCE THROTTLE / BRK [B]
+          </div>
+        )}
+        {gearWarnAlert && !pullUpAlert && (
+          <div className="rounded-lg border border-amber-500 bg-[#231407]/95 px-3.5 py-1 font-mono text-[11px] font-bold text-amber-300 shadow-xl">
+            GEAR UP LOW ALTITUDE · PRESS [G]
+          </div>
+        )}
+        {bingoFuelAlert && (
+          <div className="rounded-lg border border-amber-500/80 bg-[#1c1306]/90 px-3 py-1 font-mono text-[11px] font-bold text-amber-300 shadow-lg">
+            BINGO FUEL · {Math.round(telemetry.fuelLbs)} LBS
+          </div>
+        )}
+        {runwayAlert && (
+          <div
+            data-testid="runway-incursion-alert"
+            className="flex items-center gap-2 rounded-lg border-2 border-rose-500 bg-rose-950/95 px-4 py-1.5 font-mono text-xs font-bold tracking-wider text-rose-100 shadow-2xl animate-pulse"
+          >
+            <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0" />
+            <span>{runwayAlert}</span>
+          </div>
+        )}
+        {autopilotMode !== 'off' && (
+          <div
+            data-testid="autopilot-status-badge"
+            className="rounded-lg border border-sky-400/80 bg-[#081726]/92 px-3.5 py-1 font-mono text-[11px] font-bold tracking-wider text-sky-300 shadow-lg"
+          >
+            DFCS ACTIVE · {autopilotStatus}
+          </div>
+        )}
+        {telemetry.onGround && !runwayAlert && autopilotMode === 'off' && (
+          <div className="rounded-lg border border-emerald-500/60 bg-[#08120e]/90 px-3.5 py-1 font-mono text-[11px] font-semibold text-emerald-300 shadow-lg">
+            {telemetry.speedKnots >= 115
+              ? 'VR REACHED · PULL [W] TO ROTATE'
+              : `${activeRunway.icao} ${activeRunway.runwayId} · THROTTLE [↑], AB [E], OR AP [U]`}
           </div>
         )}
         {wakeBanner && (
@@ -214,7 +326,7 @@ export const FlightHud: React.FC<FlightHudProps> = ({
 
       {/* Left Airspeed, Mach, G-Load & AoA Tape */}
       <div className="pointer-events-none fixed left-5 top-[42%] -translate-y-1/2 hidden sm:block">
-        <div className="rounded-lg border border-slate-700/60 bg-[#080c12]/80 px-3.5 py-2.5 text-left">
+        <div className="rounded-lg border border-slate-700/60 bg-[#080c12]/82 px-3.5 py-2.5 text-left">
           <div className="text-[10px] font-semibold tracking-wider text-slate-400">AIRSPEED</div>
           <div
             className="font-mono text-2xl font-bold text-emerald-400 tabular-nums hud-stroke"
@@ -237,7 +349,7 @@ export const FlightHud: React.FC<FlightHudProps> = ({
 
       {/* Right Altitude, AGL, Heading & VSI Tape */}
       <div className="pointer-events-none fixed right-5 top-[42%] -translate-y-1/2 hidden sm:block">
-        <div className="rounded-lg border border-slate-700/60 bg-[#080c12]/80 px-3.5 py-2.5 text-right">
+        <div className="rounded-lg border border-slate-700/60 bg-[#080c12]/82 px-3.5 py-2.5 text-right">
           <div className="text-[10px] font-semibold tracking-wider text-slate-400">ALTITUDE</div>
           <div
             className="font-mono text-2xl font-bold text-amber-400 tabular-nums hud-stroke"
@@ -249,7 +361,13 @@ export const FlightHud: React.FC<FlightHudProps> = ({
             FT · HDG {Math.round(telemetry.headingDeg).toString().padStart(3, '0')}°
           </div>
           <div className="mt-1.5 flex items-center justify-end gap-2 border-t border-slate-800 pt-1.5 font-mono text-[11px] tabular-nums">
-            <span className={telemetry.aglFt < 350 && !telemetry.onGround ? 'text-amber-400 font-bold' : 'text-slate-300'}>
+            <span
+              className={
+                telemetry.aglFt < 350 && !telemetry.onGround
+                  ? 'text-amber-400 font-bold'
+                  : 'text-slate-300'
+              }
+            >
               AGL {telemetry.aglFt}
             </span>
             <span className="text-slate-600">·</span>
@@ -261,16 +379,16 @@ export const FlightHud: React.FC<FlightHudProps> = ({
         </div>
       </div>
 
-      {/* Top-Left Cluster: Sector, Distance/Fuel, Live Weather & ATC COM1 */}
+      {/* Top-Left Cluster: Active Runway Origin, Distance/Fuel, Traffic, Weather & ATC COM1 */}
       <div className="pointer-events-auto fixed left-4 top-4 flex flex-col items-start gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-2.5 rounded-xl border border-slate-700/70 bg-[#0a0f17]/90 px-3.5 py-2 shadow-lg">
             <div className="min-w-0">
               <div
-                className="truncate max-w-[190px] text-sm font-bold text-white"
+                className="truncate max-w-[205px] text-sm font-bold text-white"
                 style={{ fontFamily: 'var(--font-display)' }}
               >
-                {destinationTitle}
+                {activeRunway.icao} · {activeRunway.runwayId}
               </div>
               <div className="font-mono text-[11px] text-slate-400 tabular-nums">
                 {telemetry.distanceNm.toFixed(1)} NM · {Math.round(telemetry.fuelLbs)} LB FUEL
@@ -282,12 +400,13 @@ export const FlightHud: React.FC<FlightHudProps> = ({
               tabIndex={-1}
               onClick={(e) => {
                 e.currentTarget.blur();
-                onOpenBriefing();
+                onRollRunway();
               }}
+              title="Relocate to a new random global airport runway"
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#111824] px-2.5 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-amber-500/70 hover:text-white whitespace-nowrap shrink-0"
             >
-              <SlidersHorizontal className="h-3.5 w-3.5 text-amber-400" />
-              Sector
+              <Shuffle className="h-3.5 w-3.5 text-amber-400" />
+              New Runway
             </button>
 
             <button
@@ -414,7 +533,7 @@ export const FlightHud: React.FC<FlightHudProps> = ({
                       e.currentTarget.blur();
                       onInterceptFlight(ac);
                     }}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-amber-500/70 bg-amber-500/15 px-2.5 py-1 font-mono text-[11px] font-semibold text-amber-300 hover:bg-amber-500 hover:text-[#080c12]"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-amber-500/70 bg-amber-500/15 px-2.5 py-1 font-mono text-[11px] font-semibold text-amber-300 hover:bg-amber-500 hover:text-[#080c12] whitespace-nowrap"
                   >
                     <Crosshair className="h-3 w-3" />
                     Intercept
@@ -437,7 +556,7 @@ export const FlightHud: React.FC<FlightHudProps> = ({
           }}
           data-testid="camera-mode-toggle"
           title="Toggle Cockpit / Chase Camera [V] · Drag in Cockpit to Look Around"
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700/70 bg-[#0a0f17]/90 px-3 py-2 text-xs font-semibold text-slate-100 shadow-lg transition-colors hover:border-amber-500/70 hover:text-amber-400 whitespace-nowrap"
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700/70 bg-[#0a0f17]/90 px-3 py-2 text-xs font-semibold text-slate-100 shadow-lg transition-colors hover:border-amber-500/70 hover:text-amber-400 whitespace-nowrap shrink-0"
         >
           <Eye className="h-3.5 w-3.5 text-amber-400" />
           {cameraMode === 'cockpit' ? 'Cockpit [V]' : 'Chase [V]'}
@@ -465,8 +584,8 @@ export const FlightHud: React.FC<FlightHudProps> = ({
               e.currentTarget.blur();
               onReset();
             }}
-            aria-label="Reset sortie position"
-            title="Reset Sortie [R]"
+            aria-label="Reset to runway threshold"
+            title="Reset Runway [R]"
             className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-200 transition-colors hover:bg-slate-800 hover:text-amber-400"
           >
             <RotateCcw className="h-4 w-4" />
@@ -497,7 +616,7 @@ export const FlightHud: React.FC<FlightHudProps> = ({
             e.currentTarget.blur();
             onTriggerAfterburner();
           }}
-          className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 font-mono text-xs font-semibold shadow-lg transition-colors whitespace-nowrap ${
+          className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 font-mono text-xs font-semibold shadow-lg transition-colors whitespace-nowrap shrink-0 ${
             afterburnerActive
               ? 'border-amber-400 bg-amber-500 text-[#080c12]'
               : 'border-slate-700/70 bg-[#0a0f17]/90 text-slate-100 hover:border-amber-500/70'
@@ -515,7 +634,7 @@ export const FlightHud: React.FC<FlightHudProps> = ({
             e.currentTarget.blur();
             onCockpitControl('gear');
           }}
-          className={`rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold shadow-lg transition-colors whitespace-nowrap ${
+          className={`rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold shadow-lg transition-colors whitespace-nowrap shrink-0 ${
             sys.gearDown
               ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
               : 'border-slate-700/70 bg-[#0a0f17]/90 text-slate-300 hover:border-slate-500'
@@ -532,7 +651,7 @@ export const FlightHud: React.FC<FlightHudProps> = ({
             e.currentTarget.blur();
             onCockpitControl('flaps');
           }}
-          className={`rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold shadow-lg transition-colors whitespace-nowrap ${
+          className={`rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold shadow-lg transition-colors whitespace-nowrap shrink-0 ${
             sys.flapsStep > 0
               ? 'border-amber-400 bg-amber-500/20 text-amber-300'
               : 'border-slate-700/70 bg-[#0a0f17]/90 text-slate-300 hover:border-slate-500'
@@ -549,7 +668,7 @@ export const FlightHud: React.FC<FlightHudProps> = ({
             e.currentTarget.blur();
             onCockpitControl('airbrake');
           }}
-          className={`rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold shadow-lg transition-colors whitespace-nowrap ${
+          className={`rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold shadow-lg transition-colors whitespace-nowrap shrink-0 ${
             sys.airbrake
               ? 'border-amber-400 bg-amber-500/20 text-amber-300'
               : 'border-slate-700/70 bg-[#0a0f17]/90 text-slate-300 hover:border-slate-500'
@@ -565,7 +684,7 @@ export const FlightHud: React.FC<FlightHudProps> = ({
             e.currentTarget.blur();
             onCockpitControl('canopy');
           }}
-          className={`hidden sm:inline-block rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold shadow-lg transition-colors whitespace-nowrap ${
+          className={`hidden sm:inline-block rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold shadow-lg transition-colors whitespace-nowrap shrink-0 ${
             sys.canopyOpen
               ? 'border-sky-400 bg-sky-500/20 text-sky-300'
               : 'border-slate-700/70 bg-[#0a0f17]/90 text-slate-300 hover:border-slate-500'
@@ -577,11 +696,47 @@ export const FlightHud: React.FC<FlightHudProps> = ({
         <button
           type="button"
           tabIndex={-1}
+          data-testid="sys-autopilot-btn"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onToggleAutopilot('cruise');
+          }}
+          title="Auto Takeoff & Cruise Hold [U]"
+          className={`rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold shadow-lg transition-colors whitespace-nowrap shrink-0 ${
+            autopilotMode === 'takeoff' || autopilotMode === 'cruise'
+              ? 'border-sky-400 bg-sky-500/25 text-sky-200'
+              : 'border-slate-700/70 bg-[#0a0f17]/90 text-slate-300 hover:border-sky-400/70'
+          }`}
+        >
+          AP [U]
+        </button>
+
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="sys-autoland-btn"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onToggleAutopilot('land');
+          }}
+          title="ILS Autoland to Active Runway [L]"
+          className={`rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold shadow-lg transition-colors whitespace-nowrap shrink-0 ${
+            autopilotMode === 'land'
+              ? 'border-emerald-400 bg-emerald-500/25 text-emerald-200'
+              : 'border-slate-700/70 bg-[#0a0f17]/90 text-slate-300 hover:border-emerald-400/70'
+          }`}
+        >
+          LAND [L]
+        </button>
+
+        <button
+          type="button"
+          tabIndex={-1}
           onClick={(e) => {
             e.currentTarget.blur();
             onCockpitControl('atcTalk');
           }}
-          className="hidden md:inline-block rounded-lg border border-slate-700/70 bg-[#0a0f17]/90 px-2.5 py-1.5 font-mono text-xs font-semibold text-emerald-300 shadow-lg transition-colors hover:border-emerald-400 whitespace-nowrap"
+          className="hidden md:inline-block rounded-lg border border-slate-700/70 bg-[#0a0f17]/90 px-2.5 py-1.5 font-mono text-xs font-semibold text-emerald-300 shadow-lg transition-colors hover:border-emerald-400 whitespace-nowrap shrink-0"
         >
           ATC [T]
         </button>
@@ -593,7 +748,7 @@ export const FlightHud: React.FC<FlightHudProps> = ({
             e.currentTarget.blur();
             onCockpitControl('hudDeclutter');
           }}
-          className="hidden md:inline-block rounded-lg border border-slate-700/70 bg-[#0a0f17]/90 px-2.5 py-1.5 font-mono text-xs font-semibold text-slate-300 shadow-lg transition-colors hover:border-slate-500 whitespace-nowrap"
+          className="hidden md:inline-block rounded-lg border border-slate-700/70 bg-[#0a0f17]/90 px-2.5 py-1.5 font-mono text-xs font-semibold text-slate-300 shadow-lg transition-colors hover:border-slate-500 whitespace-nowrap shrink-0"
         >
           HUD [H]
         </button>

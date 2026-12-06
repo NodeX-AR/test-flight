@@ -196,44 +196,47 @@ export function computeAtmosphereFromLive(
   const goldenFactor = clamp(1 - Math.abs(elevationDeg - 3) / 11, 0, 1);
   const nightFactor = clamp((-elevationDeg - 2) / 10, 0, 1);
 
-  // Base astronomical Sky.js curves
-  let turbidity = lerp(1.8, 3.2, dayFactor) + goldenFactor * 3.8 + overcastFactor * 6.5;
-  let rayleigh = lerp(0.45, 1.25, dayFactor) + goldenFactor * 1.45 - overcastFactor * 0.5;
-  rayleigh = Math.max(0.35, rayleigh);
-  const mieCoefficient = 0.003 + goldenFactor * 0.005 + overcastFactor * 0.012;
-  const mieDirectionalG = lerp(0.84, 0.74, overcastFactor);
+  // Base astronomical Sky.js curves (deep moody atmospheric scatter, restrained glare)
+  let turbidity = lerp(2.4, 4.2, dayFactor) + goldenFactor * 5.2 + overcastFactor * 6.8;
+  let rayleigh = lerp(0.45, 1.55, dayFactor) + goldenFactor * 1.6 - overcastFactor * 0.55;
+  rayleigh = Math.max(0.32, rayleigh);
+  const mieCoefficient = 0.0055 + goldenFactor * 0.0085 + overcastFactor * 0.014;
+  const mieDirectionalG = lerp(0.76, 0.68, overcastFactor);
 
-  // Sun / Moon directional lighting color & intensity
-  let sunColor = lerpHex('#93c5fd', '#fff9ee', dayFactor);
-  sunColor = lerpHex(sunColor, '#ffaa63', goldenFactor * 0.85);
-  sunColor = lerpHex(sunColor, '#cbd5e1', overcastFactor * 0.55);
+  // Sun -> Golden Hour -> Twilight -> Silver Moonlight directional lighting (moody contrast, zero washout)
+  let sunColor = lerpHex('#6a91cc', '#eddcc5', dayFactor);
+  sunColor = lerpHex(sunColor, '#ff8b38', goldenFactor * 0.9);
+  sunColor = lerpHex(sunColor, '#729de0', nightFactor * 0.9);
+  sunColor = lerpHex(sunColor, '#a4b2c4', overcastFactor * 0.52);
 
-  const baseSunIntensity = lerp(0.65, 2.85, dayFactor) * (1 - overcastFactor * 0.45);
-  const sunIntensity = Math.max(0.55, baseSunIntensity);
+  const solarDirect = lerp(0.0, 1.04, dayFactor) * (1 - overcastFactor * 0.56);
+  const moonFill = lerp(0.0, 0.23, nightFactor) * (1 - overcastFactor * 0.52);
+  const sunIntensity = Math.max(0.21, solarDirect + moonFill);
 
-  let hemiSky = lerpHex('#1e3a5f', '#92d3f5', dayFactor);
-  hemiSky = lerpHex(hemiSky, '#64748b', overcastFactor * 0.65);
+  let hemiSky = lerpHex('#091324', '#5c93ba', dayFactor);
+  hemiSky = lerpHex(hemiSky, '#9f5d3e', goldenFactor * 0.34);
+  hemiSky = lerpHex(hemiSky, '#3b485c', overcastFactor * 0.7);
 
-  const hemiGround = lerpHex('#0c1320', '#2b3b4e', dayFactor);
-  const hemiIntensity = lerp(0.6, 1.12, dayFactor);
+  const hemiGround = lerpHex('#03060b', '#121a26', dayFactor);
+  const hemiIntensity = lerp(0.18, 0.42, dayFactor) * (1 - overcastFactor * 0.2);
 
-  let fogColor = lerpHex('#0e192c', '#cfe3f3', dayFactor);
-  fogColor = lerpHex(fogColor, '#d49d7d', goldenFactor * 0.45);
-  fogColor = lerpHex(fogColor, '#68798e', overcastFactor * 0.62);
+  let fogColor = lerpHex('#060b14', '#82a3c2', dayFactor);
+  fogColor = lerpHex(fogColor, '#ad6848', goldenFactor * 0.56);
+  fogColor = lerpHex(fogColor, '#46566b', overcastFactor * 0.68);
 
   const fogDensity =
     weatherKind === 'fog'
-      ? 0.000145
+      ? 0.00017
       : weatherKind === 'storm' || weatherKind === 'rain'
-        ? 0.000105
-        : 0.000084 + overcastFactor * 0.000036;
+        ? 0.000118
+        : 0.000056 + overcastFactor * 0.000038;
 
-  const exposure = lerp(0.62, 0.92, dayFactor) * (1 - overcastFactor * 0.14);
-  const cloudOpacity = clamp(0.16 + (cloudCoverPct / 100) * 0.68, 0.16, 0.84);
+  const exposure = lerp(0.52, 0.64, dayFactor) * (1 - overcastFactor * 0.14);
+  const cloudOpacity = clamp(0.18 + (cloudCoverPct / 100) * 0.68, 0.18, 0.86);
 
-  let cloudTint = lerpHex('#394961', '#ffffff', dayFactor);
-  cloudTint = lerpHex(cloudTint, '#ffd5ab', goldenFactor * 0.65);
-  cloudTint = lerpHex(cloudTint, '#94a3b8', overcastFactor * 0.5);
+  let cloudTint = lerpHex('#1a2433', '#cfd9e6', dayFactor);
+  cloudTint = lerpHex(cloudTint, '#e8a876', goldenFactor * 0.72);
+  cloudTint = lerpHex(cloudTint, '#758599', overcastFactor * 0.56);
 
   return {
     elevationDeg,

@@ -5,6 +5,7 @@ import type {
   AtcRadioMessage,
   CockpitControlId,
   LiveAtmosphereState,
+  LiveMetarTelemetry,
   LiveTrafficFlight,
 } from './types';
 import { KNOTS_PER_MACH } from './physics';
@@ -12,6 +13,12 @@ import { KNOTS_PER_MACH } from './physics';
 export interface CockpitInteractiveHit {
   controlId: CockpitControlId;
   label: string;
+}
+
+export interface CockpitInstrumentOptions {
+  metar?: LiveMetarTelemetry | null;
+  nightFactor?: number;
+  yawInput?: number;
 }
 
 export interface CockpitAssembly {
@@ -25,6 +32,7 @@ export interface CockpitAssembly {
     traffic: LiveTrafficFlight[],
     airports: AirportFeature[],
     atcLog: AtcRadioMessage[],
+    options?: CockpitInstrumentOptions,
   ) => void;
   dispose: () => void;
 }
@@ -272,13 +280,27 @@ export function buildCockpitInterior(): CockpitAssembly {
   const canopyGlassMat = new THREE.MeshPhysicalMaterial({
     color: 0xdbeafe,
     transparent: true,
-    opacity: 0.05,
+    opacity: 0.055,
     roughness: 0.06,
     metalness: 0.1,
     reflectivity: 0.85,
     depthWrite: false,
-    side: THREE.BackSide,
+    side: THREE.DoubleSide,
   });
+
+  const harnessWebbingMat = new THREE.MeshStandardMaterial({
+    color: 0x3f4a3c,
+    roughness: 0.88,
+    metalness: 0.04,
+  });
+
+  const seatCushionMat = new THREE.MeshStandardMaterial({
+    color: 0x161b22,
+    roughness: 0.92,
+    metalness: 0.05,
+  });
+
+  const apSwitchMat = new THREE.MeshBasicMaterial({ color: 0x10b981, toneMapped: false });
 
   // ------------------------------------------------------------
   // 1. FORWARD STEALTH NOSE, CHINE STRAKES & PITOT PROBE
@@ -417,14 +439,43 @@ export function buildCockpitInterior(): CockpitAssembly {
   canopyDome.position.set(0, localY(1.16), localZ(-2.02));
   canopyArchPivot.add(canopyDome);
 
-  // Closed Cockpit Tub Floor, Knee Bulkheads & Sill Rails
+  // Closed Cockpit Tub Floor, Knee Bulkheads, Sill Rails & Articulated Rudder Pedals
   const tubFloor = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.08, 2.2), matteRubberMat);
   tubFloor.position.set(0, 0.54, -2.15);
   root.add(tubFloor);
 
+  const leftPedal = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.12, 0.03), titaniumMat);
+  leftPedal.position.set(-0.14, 0.63, -2.72);
+  leftPedal.rotation.x = -0.25;
+  root.add(leftPedal);
+
+  const rightPedal = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.12, 0.03), titaniumMat);
+  rightPedal.position.set(0.14, 0.63, -2.72);
+  rightPedal.rotation.x = -0.25;
+  root.add(rightPedal);
+
   const centerPedestal = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.24, 0.55), carbonMat);
   centerPedestal.position.set(0, 0.62, -2.62);
   root.add(centerPedestal);
+
+  // Standby Analog/LCD Backup ADI on Center Pedestal
+  const standbyCanvas = document.createElement('canvas');
+  standbyCanvas.width = 128;
+  standbyCanvas.height = 128;
+  const standbyCtx = standbyCanvas.getContext('2d');
+  const standbyTex = new THREE.CanvasTexture(standbyCanvas);
+  standbyTex.colorSpace = THREE.SRGBColorSpace;
+  const standbyMat = new THREE.MeshBasicMaterial({ map: standbyTex, toneMapped: false });
+
+  const standbyBezel = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.044, 0.018, 20).rotateX(Math.PI / 2), titaniumMat);
+  standbyBezel.position.set(0, 0.72, -2.53);
+  standbyBezel.rotation.x = -0.35;
+  root.add(standbyBezel);
+
+  const standbyFace = new THREE.Mesh(new THREE.CircleGeometry(0.038, 20), standbyMat);
+  standbyFace.position.set(0, 0.72, -2.52);
+  standbyFace.rotation.x = -0.35;
+  root.add(standbyFace);
 
   for (const sx of [-1, 1]) {
     const sillOuter = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.16, 2.0), carbonMat);
@@ -445,7 +496,221 @@ export function buildCockpitInterior(): CockpitAssembly {
     );
     sideDeck.position.set(sx * 0.535, 0.812, -2.16);
     root.add(sideDeck);
+
+    // Side canopy frame rails & cockpit air-conditioning louvres
+    const airNozzle = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.018, 0.022, 0.04, 10).rotateX(Math.PI / 3),
+      titaniumMat,
+    );
+    airNozzle.position.set(sx * 0.56, 0.96, -2.56);
+    root.add(airNozzle);
   }
+
+  // Complete ACES-II Ejection Seat, 4-Point Harness, Ejection Pull-Loop & Full 360° Aft Cockpit Enclosure
+  const seatBackBulkhead = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.78, 0.14), carbonMat);
+  seatBackBulkhead.position.set(0, 0.96, -1.36);
+  seatBackBulkhead.rotation.x = -0.14;
+  root.add(seatBackBulkhead);
+
+  const seatPanBase = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.14, 0.5), carbonMat);
+  seatPanBase.position.set(0, 0.62, -1.64);
+  root.add(seatPanBase);
+
+  const seatPanCushion = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.06, 0.44), seatCushionMat);
+  seatPanCushion.position.set(0, 0.71, -1.66);
+  seatPanCushion.rotation.x = -0.06;
+  root.add(seatPanCushion);
+
+  const seatBackCushion = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.46, 0.07), seatCushionMat);
+  seatBackCushion.position.set(0, 0.95, -1.44);
+  seatBackCushion.rotation.x = -0.14;
+  root.add(seatBackCushion);
+
+  const headrestPad = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.26, 0.11), matteRubberMat);
+  headrestPad.position.set(0, 1.24, -1.43);
+  headrestPad.rotation.x = -0.14;
+  root.add(headrestPad);
+
+  // Side seat guide rails, thigh bolsters, shoulder harness straps & quick-release buckle
+  for (const sx of [-1, 1]) {
+    const breakerHorn = new THREE.Mesh(new THREE.ConeGeometry(0.024, 0.11, 8), titaniumMat);
+    breakerHorn.position.set(sx * 0.15, 1.38, -1.42);
+    root.add(breakerHorn);
+
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.72, 0.075), titaniumMat);
+    rail.position.set(sx * 0.275, 1.0, -1.39);
+    rail.rotation.x = -0.14;
+    root.add(rail);
+
+    const bolster = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.13, 0.42), seatCushionMat);
+    bolster.position.set(sx * 0.25, 0.73, -1.65);
+    root.add(bolster);
+
+    const shoulderStrap = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.46, 0.018), harnessWebbingMat);
+    shoulderStrap.position.set(sx * 0.125, 0.98, -1.48);
+    shoulderStrap.rotation.x = -0.18;
+    shoulderStrap.rotation.z = sx * -0.08;
+    root.add(shoulderStrap);
+
+    const lapStrap = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.018, 0.28), harnessWebbingMat);
+    lapStrap.position.set(sx * 0.14, 0.745, -1.63);
+    lapStrap.rotation.y = sx * 0.35;
+    root.add(lapStrap);
+  }
+
+  const harnessBuckle = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.02, 12), mirrorChromeMat);
+  harnessBuckle.position.set(0, 0.76, -1.67);
+  harnessBuckle.rotation.x = Math.PI / 2.2;
+  root.add(harnessBuckle);
+
+  // Signature Yellow-Black Ejection Pull Loop between pilot's knees
+  const ejectPullLoop = new THREE.Mesh(
+    new THREE.TorusGeometry(0.042, 0.01, 8, 16),
+    new THREE.MeshStandardMaterial({ map: hazardTex, roughness: 0.4 }),
+  );
+  ejectPullLoop.position.set(0, 0.73, -1.89);
+  ejectPullLoop.rotation.x = 0.65;
+  root.add(ejectPullLoop);
+
+  // Rear Cockpit Tub Enclosure, Curved Pressure Bulkhead, Frame Ribs & Aft Avionics Bay
+  const aftDeckFloor = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.12, 1.4), stealthHullMat);
+  aftDeckFloor.position.set(0, 0.56, -0.78);
+  root.add(aftDeckFloor);
+
+  const rearPressureBulkhead = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.68, 0.72, 0.12, 20, 1, false, -Math.PI * 0.5, Math.PI).rotateX(
+      Math.PI / 2,
+    ),
+    carbonMat,
+  );
+  rearPressureBulkhead.position.set(0, 0.96, -1.16);
+  rearPressureBulkhead.scale.set(1.0, 0.95, 1.0);
+  root.add(rearPressureBulkhead);
+
+  const aftUpperDeck = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.24, 1.15), stealthHullMat);
+  aftUpperDeck.position.set(0, 0.88, -0.74);
+  root.add(aftUpperDeck);
+
+  // Aft canopy structural hoop ribs & avionics bays behind pilot shoulder
+  for (const sx of [-1, 1]) {
+    const aftSillRail = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.12, 1.25), titaniumMat);
+    aftSillRail.position.set(sx * 0.66, 0.91, -0.78);
+    root.add(aftSillRail);
+
+    const avionicsRack = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.32, 0.34), carbonMat);
+    avionicsRack.position.set(sx * 0.44, 0.96, -1.22);
+    root.add(avionicsRack);
+
+    const rackIndicator = new THREE.Mesh(
+      new THREE.BoxGeometry(0.06, 0.025, 0.015),
+      new THREE.MeshBasicMaterial({ color: sx < 0 ? 0x10b981 : 0xf59e0b }),
+    );
+    rackIndicator.position.set(sx * 0.44, 1.04, -1.392);
+    root.add(rackIndicator);
+
+    // Braided Oxygen & ECS plumbing hoses running along the cockpit sills
+    const hoseCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(sx * 0.48, 0.95, -1.24),
+      new THREE.Vector3(sx * 0.56, 0.88, -1.62),
+      new THREE.Vector3(sx * 0.55, 0.87, -2.02),
+      new THREE.Vector3(sx * 0.49, 0.84, -2.35),
+    ]);
+    const hose = new THREE.Mesh(
+      new THREE.TubeGeometry(hoseCurve, 18, 0.016, 8, false),
+      matteRubberMat,
+    );
+    root.add(hose);
+  }
+
+  // Dorsal Fighter Spine / Turtledeck, Wing Roots & Twin Stealth Vertical Tails (visible looking behind!)
+  const spineShape = new THREE.Shape();
+  spineShape.moveTo(0, 0.46);
+  spineShape.lineTo(0.68, 0.12);
+  spineShape.lineTo(0.76, -0.18);
+  spineShape.lineTo(-0.76, -0.18);
+  spineShape.lineTo(-0.68, 0.12);
+  spineShape.closePath();
+
+  const dorsalSpineGeo = new THREE.ExtrudeGeometry(spineShape, {
+    depth: 5.2,
+    bevelEnabled: false,
+  });
+  const dorsalSpine = new THREE.Mesh(dorsalSpineGeo, stealthHullMat);
+  dorsalSpine.position.set(0, 0.88, -0.85);
+  dorsalSpine.rotation.x = -0.03;
+  root.add(dorsalSpine);
+
+  // Swept Wing Decks & Twin Vertical Stabilizers behind cockpit
+  const aftWingShape = new THREE.Shape();
+  aftWingShape.moveTo(0.72, 0);
+  aftWingShape.lineTo(4.4, 2.25);
+  aftWingShape.lineTo(4.4, 3.05);
+  aftWingShape.lineTo(0.72, 3.35);
+  aftWingShape.closePath();
+  const aftWingGeo = new THREE.ExtrudeGeometry(aftWingShape, { depth: 0.08, bevelEnabled: false });
+  aftWingGeo.rotateX(Math.PI / 2);
+
+  const rightAftWing = new THREE.Mesh(aftWingGeo, stealthHullMat);
+  rightAftWing.position.set(0, 0.78, -0.35);
+  root.add(rightAftWing);
+
+  const leftAftWing = new THREE.Mesh(aftWingGeo, stealthHullMat);
+  leftAftWing.scale.x = -1;
+  leftAftWing.position.set(0, 0.78, -0.35);
+  root.add(leftAftWing);
+
+  const tailFinShape = new THREE.Shape();
+  tailFinShape.moveTo(0, 0);
+  tailFinShape.lineTo(1.75, 0);
+  tailFinShape.lineTo(2.35, 1.55);
+  tailFinShape.lineTo(1.42, 1.55);
+  tailFinShape.closePath();
+  const tailFinGeo = new THREE.ExtrudeGeometry(tailFinShape, { depth: 0.07, bevelEnabled: false });
+  tailFinGeo.rotateY(-Math.PI / 2);
+
+  for (const sx of [-1, 1]) {
+    const fin = new THREE.Mesh(tailFinGeo, stealthHullMat);
+    fin.position.set(sx * 0.78, 1.02, 2.55);
+    fin.rotation.z = sx * -0.32;
+    root.add(fin);
+
+    const strobe = new THREE.Mesh(
+      new THREE.SphereGeometry(0.055, 8, 8),
+      new THREE.MeshBasicMaterial({ color: 0xef4444 }),
+    );
+    strobe.position.set(sx * 1.24, 2.48, 4.45);
+    root.add(strobe);
+  }
+
+  const rearCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.68, localY(0.88), localZ(-1.32)),
+    new THREE.Vector3(-0.56, localY(1.42), localZ(-1.34)),
+    new THREE.Vector3(0, localY(1.63), localZ(-1.36)),
+    new THREE.Vector3(0.56, localY(1.42), localZ(-1.34)),
+    new THREE.Vector3(0.68, localY(0.88), localZ(-1.32)),
+  ]);
+  const rearArch = new THREE.Mesh(
+    new THREE.TubeGeometry(rearCurve, 28, 0.024, 10, false),
+    titaniumMat,
+  );
+  canopyArchPivot.add(rearArch);
+
+  const rearSpineCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, localY(1.63), localZ(-1.36)),
+    new THREE.Vector3(0, localY(1.48), localZ(-0.65)),
+    new THREE.Vector3(0, localY(1.18), localZ(-0.15)),
+  ]);
+  const rearSpineRib = new THREE.Mesh(
+    new THREE.TubeGeometry(rearSpineCurve, 16, 0.022, 8, false),
+    titaniumMat,
+  );
+  canopyArchPivot.add(rearSpineRib);
+
+  const aftDomeGeo = new THREE.SphereGeometry(0.76, 20, 14);
+  aftDomeGeo.scale(0.92, 0.88, 1.5);
+  const aftCanopyDome = new THREE.Mesh(aftDomeGeo, canopyGlassMat);
+  aftCanopyDome.position.set(0, localY(1.06), localZ(-0.98));
+  canopyArchPivot.add(aftCanopyDome);
 
   // Port-side Interactive Canopy Latch & Emergency Jettison Handle
   const jettisonPocket = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.056, 0.065), matteRubberMat);
@@ -518,6 +783,18 @@ export function buildCockpitInterior(): CockpitAssembly {
   ufcFace.rotation.x = -0.2;
   tagInteractive(ufcFace, 'atcTalk', 'COM1 ATC TOWER PTT [T]', interactiveTargets);
   root.add(ufcFace);
+
+  // Interactive Autopilot Engage Button on Glare Shield
+  const apBtnBase = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.028, 0.02), titaniumMat);
+  apBtnBase.position.set(0.142, 0.968, -2.632);
+  apBtnBase.rotation.x = -0.2;
+  root.add(apBtnBase);
+
+  const apBtnFace = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.02, 0.008), apSwitchMat);
+  apBtnFace.position.set(0.142, 0.968, -2.618);
+  apBtnFace.rotation.x = -0.2;
+  tagInteractive(apBtnFace, 'autopilot', 'AUTOPILOT MODE [U]', interactiveTargets);
+  root.add(apBtnFace);
 
   // ------------------------------------------------------------
   // 4. INTERACTIVE LANDING GEAR LEVER, FLAPS, AIRBRAKE & MASTER ARM
@@ -615,6 +892,31 @@ export function buildCockpitInterior(): CockpitAssembly {
   topHudBar.position.set(0, 1.195, -2.8);
   root.add(topHudBar);
 
+  // Physical AoA Indexer Bracket (^ / o / v LEDs) on Left HUD Pillar
+  const aoaPod = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.068, 0.022), matteRubberMat);
+  aoaPod.position.set(-0.168, 1.115, -2.752);
+  aoaPod.rotation.x = -0.36;
+  root.add(aoaPod);
+
+  const aoaSlowMat = new THREE.MeshBasicMaterial({ color: 0x1f2937, toneMapped: false });
+  const aoaOnSpeedMat = new THREE.MeshBasicMaterial({ color: 0x1f2937, toneMapped: false });
+  const aoaFastMat = new THREE.MeshBasicMaterial({ color: 0x1f2937, toneMapped: false });
+
+  const aoaSlowLed = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.012, 0.006), aoaSlowMat);
+  aoaSlowLed.position.set(-0.168, 1.136, -2.739);
+  aoaSlowLed.rotation.x = -0.36;
+  root.add(aoaSlowLed);
+
+  const aoaOnLed = new THREE.Mesh(new THREE.CircleGeometry(0.0055, 10), aoaOnSpeedMat);
+  aoaOnLed.position.set(-0.168, 1.115, -2.747);
+  aoaOnLed.rotation.x = -0.36;
+  root.add(aoaOnLed);
+
+  const aoaFastLed = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.012, 0.006), aoaFastMat);
+  aoaFastLed.position.set(-0.168, 1.094, -2.755);
+  aoaFastLed.rotation.x = -0.36;
+  root.add(aoaFastLed);
+
   const hudCanvas = document.createElement('canvas');
   hudCanvas.width = 512;
   hudCanvas.height = 384;
@@ -627,6 +929,7 @@ export function buildCockpitInterior(): CockpitAssembly {
     transparent: true,
     opacity: 0.95,
     depthWrite: false,
+    toneMapped: false,
     side: THREE.DoubleSide,
   });
   const combinerGlass = new THREE.Mesh(new THREE.PlaneGeometry(0.305, 0.185), combinerMat);
@@ -744,6 +1047,12 @@ export function buildCockpitInterior(): CockpitAssembly {
   throttleTrack.position.set(-0.485, 0.822, -2.34);
   root.add(throttleTrack);
 
+  // Illuminated MIL / MAX A/B Detent Gate Strip beside Throttle Track
+  const throttleDetentMat = new THREE.MeshBasicMaterial({ color: 0x10b981, toneMapped: false });
+  const throttleDetentStrip = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.004, 0.19), throttleDetentMat);
+  throttleDetentStrip.position.set(-0.425, 0.839, -2.34);
+  root.add(throttleDetentStrip);
+
   const throttleHandle = new THREE.Group();
   throttleHandle.position.set(-0.485, 0.855, -2.34);
   root.add(throttleHandle);
@@ -770,11 +1079,39 @@ export function buildCockpitInterior(): CockpitAssembly {
     traffic: LiveTrafficFlight[],
     airports: AirportFeature[],
     atcLog: AtcRadioMessage[],
+    options?: CockpitInstrumentOptions,
   ) => {
+    const nightFactor = options?.nightFactor ?? atmosphere.starOpacity;
+    const metar = options?.metar ?? null;
+    const yawInput = options?.yawInput ?? 0;
+
     // Physical cockpit actuators & switches
     stickPivot.rotation.x = THREE.MathUtils.clamp(-aircraft.pitchDeg * 0.0085, -0.35, 0.35);
     stickPivot.rotation.z = THREE.MathUtils.clamp(-aircraft.rollDeg * 0.0065, -0.35, 0.35);
     throttleHandle.position.z = -2.24 - aircraft.throttle * 0.18;
+    leftPedal.position.z = -2.72 - yawInput * 0.032;
+    rightPedal.position.z = -2.72 + yawInput * 0.032;
+
+    const abActive = aircraft.afterburnerTimer > 0 || aircraft.throttle > 0.95;
+    if (abActive) {
+      throttleDetentMat.color.setHex(0xff7722);
+    } else if (aircraft.throttle > 0.72) {
+      throttleDetentMat.color.setHex(0xf59e0b);
+    } else {
+      throttleDetentMat.color.setHex(0x10b981);
+    }
+
+    // Physical AoA Indexer LEDs active on approach / gear down / low AGL
+    const indexerActive = !aircraft.onGround && (aircraft.systems.gearDown || aglMeters < 180);
+    if (!indexerActive) {
+      aoaSlowMat.color.setHex(0x1e293b);
+      aoaOnSpeedMat.color.setHex(0x1e293b);
+      aoaFastMat.color.setHex(0x1e293b);
+    } else {
+      aoaSlowMat.color.setHex(aircraft.aoaDeg > 9.5 ? 0xf59e0b : 0x1e293b);
+      aoaOnSpeedMat.color.setHex(aircraft.aoaDeg >= 6.0 && aircraft.aoaDeg <= 10.2 ? 0x10b981 : 0x1e293b);
+      aoaFastMat.color.setHex(aircraft.aoaDeg < 6.2 ? 0xef4444 : 0x1e293b);
+    }
 
     canopyArchPivot.rotation.x = aircraft.systems.canopyDeploy * 0.42;
     gearLeverPivot.rotation.x = aircraft.systems.gearDown ? 0.55 : -0.45;
@@ -786,64 +1123,150 @@ export function buildCockpitInterior(): CockpitAssembly {
     airbrakeSwitch.position.y = aircraft.systems.airbrake ? 0.844 : 0.832;
     masterArmGuard.rotation.x = aircraft.systems.masterArm ? -0.85 : -0.16;
 
+    // Night-vision friendly HUD phosphor gain
+    combinerMat.opacity = 0.95 - nightFactor * 0.14;
+    if (nightFactor > 0.45) {
+      combinerMat.color.setHex(0xa7f3d0);
+    } else {
+      combinerMat.color.setHex(0xffffff);
+    }
+
     // 3D Collimated HUD Glass at ~20Hz
     if (hudCtx && (elapsed - lastHudDrawTime >= 0.05 || lastHudDrawTime < 0)) {
       lastHudDrawTime = elapsed;
       const c = hudCtx;
       c.clearRect(0, 0, 512, 384);
-      c.fillStyle = 'rgba(4, 28, 18, 0.24)';
+      c.fillStyle = 'rgba(4, 28, 18, 0.22)';
       c.fillRect(0, 0, 512, 384);
 
-      c.shadowColor = 'rgba(0, 0, 0, 0.75)';
+      c.shadowColor = 'rgba(0, 0, 0, 0.78)';
       c.shadowBlur = 4;
       c.strokeStyle = 'rgba(34, 255, 153, 0.96)';
       c.fillStyle = 'rgba(74, 255, 173, 0.98)';
-      c.lineWidth = 2.6;
+      c.lineWidth = 2.4;
 
+      // Heading Box + Nearest Airport Bearing Bug
       const hdg = Math.round(aircraft.headingDeg).toString().padStart(3, '0');
-      c.font = 'bold 22px monospace';
+      c.font = 'bold 21px monospace';
       c.textAlign = 'center';
-      c.fillText(`${hdg}°`, 256, 38);
-      c.strokeRect(218, 14, 76, 30);
+      c.fillText(`${hdg}°`, 256, 36);
+      c.strokeRect(218, 13, 76, 29);
+
+      if (airports.length > 0) {
+        let nearest = airports[0];
+        let bestD = Infinity;
+        for (const ap of airports) {
+          const d = Math.hypot(ap.x - aircraft.x, ap.z - aircraft.z);
+          if (d < bestD) {
+            bestD = d;
+            nearest = ap;
+          }
+        }
+        const bearingDeg = ((Math.atan2(nearest.x - aircraft.x, -(nearest.z - aircraft.z)) * 180) / Math.PI + 360) % 360;
+        let rel = bearingDeg - aircraft.headingDeg;
+        if (rel > 180) rel -= 360;
+        if (rel < -180) rel += 360;
+        const bugX = THREE.MathUtils.clamp(256 + rel * 2.2, 118, 394);
+        c.beginPath();
+        c.moveTo(bugX, 49);
+        c.lineTo(bugX - 5, 57);
+        c.lineTo(bugX + 5, 57);
+        c.closePath();
+        c.stroke();
+      }
+
+      // Aircraft Boresight Waterline (-w-)
+      c.beginPath();
+      c.moveTo(240, 174);
+      c.lineTo(248, 174);
+      c.lineTo(256, 181);
+      c.lineTo(264, 174);
+      c.lineTo(272, 174);
+      c.stroke();
 
       if (!aircraft.systems.hudDeclutter) {
+        // Bank Angle Arc at top/center & Roll Pointer
         c.save();
         c.translate(256, 198);
-        c.rotate((-aircraft.rollDeg * Math.PI) / 180);
-        const pitchOff = aircraft.pitchDeg * 3.8;
+        c.lineWidth = 1.8;
         c.beginPath();
-        c.moveTo(-130, pitchOff);
-        c.lineTo(-32, pitchOff);
-        c.moveTo(32, pitchOff);
-        c.lineTo(130, pitchOff);
+        c.arc(0, 0, 136, -Math.PI * 0.72, -Math.PI * 0.28);
+        c.stroke();
+        for (const bDeg of [-30, -15, 0, 15, 30]) {
+          const rad = (-90 + bDeg) * (Math.PI / 180);
+          c.beginPath();
+          c.moveTo(Math.cos(rad) * 136, Math.sin(rad) * 136);
+          c.lineTo(Math.cos(rad) * 145, Math.sin(rad) * 145);
+          c.stroke();
+        }
+        c.rotate((-aircraft.rollDeg * Math.PI) / 180);
+
+        // Roll Pointer Triangle
+        c.beginPath();
+        c.moveTo(0, -134);
+        c.lineTo(-5, -124);
+        c.lineTo(5, -124);
+        c.closePath();
         c.stroke();
 
-        c.font = 'bold 16px monospace';
-        for (const deg of [-10, 10]) {
+        // Artificial Horizon & Pitch Ladder
+        const pitchOff = aircraft.pitchDeg * 3.8;
+        c.lineWidth = 2.4;
+        c.beginPath();
+        c.moveTo(-140, pitchOff);
+        c.lineTo(-30, pitchOff);
+        c.moveTo(30, pitchOff);
+        c.lineTo(140, pitchOff);
+        c.stroke();
+
+        c.font = 'bold 14px monospace';
+        for (const deg of [-20, -10, 10, 20, 30]) {
           const y = pitchOff - deg * 3.8;
+          if (Math.abs(y) > 132) continue;
+          const diveTilt = deg < 0 ? 7 : -6;
           c.beginPath();
           if (deg < 0) c.setLineDash([7, 5]);
-          c.moveTo(-76, y);
+          c.moveTo(-78, y);
           c.lineTo(-26, y);
-          c.moveTo(26, y);
-          c.lineTo(76, y);
+          c.lineTo(-26, y + diveTilt);
+          c.moveTo(26, y + diveTilt);
+          c.lineTo(26, y);
+          c.lineTo(78, y);
           c.stroke();
           c.setLineDash([]);
-          c.fillText(`${deg}`, -96, y + 5);
+          c.textAlign = 'right';
+          c.fillText(`${deg}`, -84, y + 5);
+          c.textAlign = 'left';
+          c.fillText(`${deg}`, 84, y + 5);
         }
         c.restore();
       }
 
-      // Flight path velocity vector
+      // Dynamic Flight Path Vector (FPV) shifted by AoA
+      const fpvY = THREE.MathUtils.clamp(182 + aircraft.aoaDeg * 2.6, 145, 250);
+      c.lineWidth = 2.4;
       c.beginPath();
-      c.arc(256, 198, 10, 0, Math.PI * 2);
-      c.moveTo(234, 198);
-      c.lineTo(246, 198);
-      c.moveTo(266, 198);
-      c.lineTo(278, 198);
-      c.moveTo(256, 178);
-      c.lineTo(256, 188);
+      c.arc(256, fpvY, 9, 0, Math.PI * 2);
+      c.moveTo(234, fpvY);
+      c.lineTo(247, fpvY);
+      c.moveTo(265, fpvY);
+      c.lineTo(278, fpvY);
+      c.moveTo(256, fpvY - 19);
+      c.lineTo(256, fpvY - 9);
       c.stroke();
+
+      // Approach AoA E-Bracket when Landing Gear Deployed
+      if (aircraft.systems.gearDown && !aircraft.onGround) {
+        const bracketY = THREE.MathUtils.clamp(198 + (8.1 - aircraft.aoaDeg) * 3.2, 145, 255);
+        c.beginPath();
+        c.moveTo(222, bracketY - 14);
+        c.lineTo(212, bracketY - 14);
+        c.lineTo(212, bracketY + 14);
+        c.lineTo(222, bracketY + 14);
+        c.moveTo(212, bracketY);
+        c.lineTo(218, bracketY);
+        c.stroke();
+      }
 
       const mach = (aircraft.speedKnots / KNOTS_PER_MACH).toFixed(2);
       c.textAlign = 'left';
@@ -858,21 +1281,30 @@ export function buildCockpitInterior(): CockpitAssembly {
       c.font = 'bold 22px monospace';
       c.fillText(`${Math.round(aircraft.altitudeFt)}`, 488, 192);
       c.font = 'bold 14px monospace';
-      c.fillText(`AGL ${Math.round(aglMeters * 3.28084)}`, 488, 216);
+      c.fillText(`RALT ${Math.round(aglMeters * 3.28084)}`, 488, 216);
       c.fillText(`VSI ${aircraft.verticalSpeedFpm}`, 488, 240);
 
       // Gear / Flaps / Brake status line at bottom of HUD
       c.textAlign = 'center';
       const gearTxt = aircraft.systems.gearDown ? 'GEAR DN' : 'GEAR UP';
       const flapTxt = aircraft.systems.flapsStep === 0 ? '' : aircraft.systems.flapsStep === 1 ? 'FLAPS 15' : 'FLAPS 35';
-      const brkTxt = aircraft.systems.airbrake ? 'BRK' : '';
+      const brkTxt = aircraft.systems.airbrake ? 'SPD BRK' : '';
       c.fillText([gearTxt, flapTxt, brkTxt].filter(Boolean).join(' · '), 256, 358);
 
-      // PULL UP warning chevron
+      // Critical Military HUD Warnings (PULL UP / STALL / OVERSPEED)
+      const stallKts = 138 - aircraft.systems.flapsStep * 19;
       if (!aircraft.onGround && aglMeters < 110 && aircraft.verticalSpeedFpm < -650 && !aircraft.systems.gearDown) {
         c.fillStyle = Math.sin(elapsed * 12) > 0 ? '#ef4444' : '#f59e0b';
         c.font = 'bold 24px monospace';
-        c.fillText('PULL UP!', 256, 118);
+        c.fillText('PULL UP!', 256, 114);
+      } else if (!aircraft.onGround && aircraft.speedKnots < stallKts) {
+        c.fillStyle = Math.sin(elapsed * 10) > 0 ? '#ef4444' : '#fbbf24';
+        c.font = 'bold 22px monospace';
+        c.fillText('STALL · AIRSPEED', 256, 114);
+      } else if (aircraft.gLoad > 9.5) {
+        c.fillStyle = '#f59e0b';
+        c.font = 'bold 20px monospace';
+        c.fillText('OVER-G LIMIT', 256, 114);
       }
 
       hudTex.needsUpdate = true;
@@ -917,7 +1349,41 @@ export function buildCockpitInterior(): CockpitAssembly {
       { text: 'LOW ALT', active: lowAlt, color: '#ef4444' },
     ]);
 
-    // 1. Center MFD: Primary Flight Display (EADI)
+    // Standby Pedestal ADI ~6Hz update
+    if (standbyCtx) {
+      const sc = standbyCtx;
+      sc.save();
+      sc.clearRect(0, 0, 128, 128);
+      sc.beginPath();
+      sc.arc(64, 64, 60, 0, Math.PI * 2);
+      sc.clip();
+      sc.translate(64, 64);
+      sc.rotate((-aircraft.rollDeg * Math.PI) / 180);
+      const spOff = aircraft.pitchDeg * 1.4;
+      sc.fillStyle = '#0284c7';
+      sc.fillRect(-90, -100 + spOff, 180, 100);
+      sc.fillStyle = '#78350f';
+      sc.fillRect(-90, spOff, 180, 100);
+      sc.strokeStyle = '#ffffff';
+      sc.lineWidth = 2;
+      sc.beginPath();
+      sc.moveTo(-64, spOff);
+      sc.lineTo(64, spOff);
+      sc.stroke();
+      sc.restore();
+      sc.strokeStyle = '#fbbf24';
+      sc.lineWidth = 3;
+      sc.beginPath();
+      sc.moveTo(42, 64);
+      sc.lineTo(58, 64);
+      sc.lineTo(64, 70);
+      sc.lineTo(70, 64);
+      sc.lineTo(86, 64);
+      sc.stroke();
+      standbyTex.needsUpdate = true;
+    }
+
+    // 1. Center MFD: Primary Flight Display (EADI) + Live METAR QNH
     if (centerMfd.ctx) {
       const c = centerMfd.ctx;
       c.fillStyle = '#060c14';
@@ -976,8 +1442,11 @@ export function buildCockpitInterior(): CockpitAssembly {
       c.font = 'bold 20px monospace';
       c.fillText(`PFD · HDG ${Math.round(aircraft.headingDeg).toString().padStart(3, '0')}°`, 256, 38);
       c.fillStyle = '#94a3b8';
+      const qnhStr = metar?.altimHpa
+        ? `QNH ${Math.round(metar.altimHpa)} (${metar.fltCat})`
+        : `${atmosphere.localTimeStr} ${atmosphere.timezoneLabel}`;
       c.fillText(
-        `${aircraft.onGround ? 'ON GND' : `G ${aircraft.gLoad.toFixed(1)}`} · ${atmosphere.localTimeStr} ${atmosphere.timezoneLabel}`,
+        `${aircraft.onGround ? 'ON GND' : `G ${aircraft.gLoad.toFixed(1)}`} · ${qnhStr}`,
         256,
         476,
       );
@@ -1188,8 +1657,14 @@ export function buildCockpitInterior(): CockpitAssembly {
     centerMfd.mat.dispose();
     rightMfd.tex.dispose();
     rightMfd.mat.dispose();
+    standbyTex.dispose();
+    standbyMat.dispose();
     hudTex.dispose();
     combinerMat.dispose();
+    aoaSlowMat.dispose();
+    aoaOnSpeedMat.dispose();
+    aoaFastMat.dispose();
+    throttleDetentMat.dispose();
     carbonMap.dispose();
     carbonBump.dispose();
     leftConsoleTex.dispose();
@@ -1204,6 +1679,9 @@ export function buildCockpitInterior(): CockpitAssembly {
     stealthHullMat.dispose();
     mirrorChromeMat.dispose();
     canopyGlassMat.dispose();
+    harnessWebbingMat.dispose();
+    seatCushionMat.dispose();
+    apSwitchMat.dispose();
     gearLightsMat.dispose();
   };
 

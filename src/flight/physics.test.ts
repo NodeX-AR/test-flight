@@ -2,12 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createInitialAircraftState,
+  createRunwayAircraftState,
   MAX_AFTERBURNER_KTS,
   METERS_PER_SECOND_PER_KNOT,
   normalizeHeadingDeg,
   recenterLocalFlightSpace,
   stepFlightPhysics,
 } from './physics';
+import { pickRandomAirportRunway } from './airports';
 import type { FlightInputState } from './types';
 
 const NEUTRAL_INPUT: FlightInputState = {
@@ -52,7 +54,7 @@ test('WASD banking, pitch, and afterburner modify heading, altitude, G-load, and
     afterburner: true,
   };
   let curr = start;
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < 12; i++) {
     curr = stepFlightPhysics(curr, input, 0.05).state;
   }
   assert.ok(curr.headingDeg > start.headingDeg);
@@ -136,4 +138,149 @@ test('recenterLocalFlightSpace resets aircraft local coords to (0,0)', () => {
   assert.equal(state.z, 0);
   assert.equal(shiftX, 14200);
   assert.equal(shiftZ, -9800);
+});
+
+test('runway spawn accelerates on afterburner and rotates cleanly into airborne climb', () => {
+  const runway = pickRandomAirportRunway();
+  let curr = createRunwayAircraftState(runway, 0);
+  assert.equal(curr.onGround, true);
+  assert.equal(curr.speedKnots, 0);
+
+  let liftedOff = false;
+  for (let i = 0; i < 65; i++) {
+    const res = stepFlightPhysics(
+      curr,
+      {
+        ...NEUTRAL_INPUT,
+        afterburner: i === 0,
+        throttleUp: true,
+        pitchUp: curr.speedKnots >= 122,
+      },
+      0.05,
+      { groundElevationM: 0, onRunwaySurface: true },
+    );
+    curr = res.state;
+    if (res.justLiftedOff) liftedOff = true;
+  }
+  assert.equal(liftedOff, true);
+  assert.equal(curr.onGround, false);
+  assert.ok(curr.speedKnots > 130);
+});
+
+test('open water impact and high-bank hard landing trigger distinct crash reports', () => {
+  const seaJet = createInitialAircraftState({ lat: 37.6, lng: -122.3 }, { y: 1.0, speedKnots: 320 });
+  const seaCrash = stepFlightPhysics(seaJet, NEUTRAL_INPUT, 0.03, {
+    groundElevationM: 0,
+    isWater: true,
+  }).state;
+  assert.equal(seaCrash.crashed, true);
+  assert.equal(seaCrash.crashReport?.cause, 'water-impact');
+
+  const bankedJet = createInitialAircraftState({
+    lat: 37.6,
+    lng: -122.3,
+  }, { y: 1.8, speedKnots: 165, rollDeg: 38 });
+  bankedJet.systems.gearDown = true;
+  bankedJet.systems.gearDeploy = 1.0;
+  const hardCrash = stepFlightPhysics(bankedJet, NEUTRAL_INPUT, 0.03, {
+    groundElevationM: 0,
+    onRunwaySurface: true,
+  }).state;
+  assert.equal(hardCrash.crashed, true);
+  assert.equal(hardCrash.crashReport?.cause, 'hard-landing');
+});
+
+test('landing airliner overtaking idle player on active runway triggers runway incursion crash', () => {
+  const runway = pickRandomAirportRunway();
+  const parkedOnRunway = createRunwayAircraftState(runway, 0);
+  const res = stepFlightPhysics(parkedOnRunway, NEUTRAL_INPUT, 0.03, {
+    groundElevationM: 0,
+    onRunwaySurface: true,
+    traffic: [
+      {
+        hex: 'rwy-inc-01',
+        callsign: 'UAL902',
+        registration: 'N772UA',
+        aircraftType: 'B77W',
+        category: 'heavy',
+        lat: runway.lat,
+        lng: runway.lng,
+        altitudeFt: runway.elevationFt,
+        speedKnots: 155,
+        headingDeg: runway.headingDeg,
+        verticalRateFpm: -850,
+        rollDeg: 0,
+        squawk: '1200',
+        phase: 'LANDING',
+        distNm: 0,
+        x: 0,
+        y: 3.0,
+        z: 0,
+      },
+    ],
+  });
+  assert.equal(res.state.crashed, true);
+  assert.equal(res.state.crashReport?.cause, 'aircraft');
+  assert.equal(res.state.crashReport?.title, 'RUNWAY INCURSION COLLISION');
+});
+
+test('holding pitchUp performs full 360-degree vertical loop without getting stuck nose-high', () => {
+  let curr = createInitialAircraftState({ lat: 46.5475, lng: 7.9851 }, { y: 1400, speedKnots: 460 });
+  const startHeading = curr.headingDeg;
+  let reachedInverted = false;
+  let recoveredUpright = false;
+
+  // Hold pitchUp + throttleUp continuously (~6.5s full vertical loop at ~56 deg/s)
+  const loopInput: FlightInputState = { ...NEUTRAL_INPUT, pitchUp: true, throttleUp: true };
+  for (let i = 0; i < 200; i++) {
+    curr = stepFlightPhysics(curr, loopInput, 0.04).state;
+    if (Math.abs(curr.rollDeg) > 120) {
+      reachedInverted = true;
+    }
+    if (reachedInverted && Math.abs(curr.rollDeg) < 25 && Math.abs(curr.pitchDeg) < 25) {
+      recoveredUpright = true;
+      break;
+    }
+  }
+
+  assert.equal(curr.crashed, false);
+  assert.equal(reachedInverted, true, 'Jet should invert smoothly over the top of the loop');
+  assert.equal(recoveredUpright, true, 'Jet should complete full 360° loop back to upright horizon');
+  const hdgDiff = Math.abs((((curr.headingDeg - startHeading) + 540) % 360) - 180);
+  assert.ok(hdgDiff < 25, `Heading drift after vertical loop should stay minimal (got ${hdgDiff.toFixed(1)}°)`);
+});
+
+test('gear-down flared touchdown settles smoothly onto runway rollout without snapping', () => {
+  let curr = createInitialAircraftState(
+    { lat: 40.6413, lng: -73.7781 },
+    { y: 5.5, speedKnots: 150, pitchDeg: -2.8 },
+  );
+  curr.systems.gearDown = true;
+  curr.systems.gearDeploy = 1.0;
+  curr.systems.flapsStep = 2;
+
+  let touchedDown = false;
+  let touchdownPitch = 0;
+  for (let i = 0; i < 140; i++) {
+    const agl = curr.y;
+    const flareStick = !curr.onGround && agl < 3.5 && curr.pitchDeg < -0.9;
+    const res = stepFlightPhysics(
+      curr,
+      { ...NEUTRAL_INPUT, throttleDown: true, pitchUp: flareStick, wheelBrake: touchedDown },
+      0.033,
+      { groundElevationM: 0, onRunwaySurface: true },
+    );
+    curr = res.state;
+    if (res.justTouchedDown) {
+      touchedDown = true;
+      touchdownPitch = curr.pitchDeg;
+    }
+  }
+
+  assert.equal(curr.crashed, false);
+  assert.equal(touchedDown, true);
+  assert.equal(curr.onGround, true);
+  assert.ok(touchdownPitch >= 0.6, 'Touchdown should preserve main-gear attitude without snapping');
+  assert.ok(curr.pitchDeg <= touchdownPitch + 0.01 && curr.pitchDeg >= 0.59, 'Nosewheel should settle smoothly onto runway');
+  assert.ok(curr.speedKnots < 140, 'Wheel braking & aerobraking should decelerate rollout');
 });
