@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { latLngToLocalMeters, latLngToTileFloat, tileMetricsMeters } from './geoTiles';
 import { createIconicLandmarksManager } from './iconicLandmarks';
+import { addFootprintBuilding, createFootprintBuilder } from './footprintGeometry';
 import type { AircraftState, AirportFeature, AirportRunwaySpawn, BuildingCollider } from './types';
 
 interface FeatureTilePayload {
@@ -570,6 +571,14 @@ export function createWorldObjectsManager(
     emissive: new THREE.Color(0xfef3c7),
     emissiveIntensity: 0.08,
     roughness: 0.92,
+    metalness: 0.0,
+    envMapIntensity: 0.1,
+  });
+
+  // Vertex-coloured material for buildings extruded from their true OSM footprint
+  const footprintMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.9,
     metalness: 0.0,
     envMapIntensity: 0.1,
   });
@@ -1220,7 +1229,7 @@ export function createWorldObjectsManager(
       .then((data) => {
         if (entry.disposed || !data) return;
 
-        const maxBuildings = isSoftwareGl ? 180 : 750;
+        const maxBuildings = isSoftwareGl ? 180 : 1500;
         const baseList = (data.buildings || []).slice(0, maxBuildings);
         const list = [...baseList];
 
@@ -1303,11 +1312,15 @@ export function createWorldObjectsManager(
         const lowList: typeof list = [];
         const houseList: typeof list = [];
         const polyLandmarks: typeof list = [];
+        const footprintList: typeof list = [];
 
         for (const b of list) {
           const hM = Math.max(3.4, b.heightM - b.minHeightM);
           if (b.poly && b.poly.length >= 3 && hM >= 22 && polyLandmarks.length < (isSoftwareGl ? 10 : 32)) {
             polyLandmarks.push(b);
+          } else if (b.poly && b.poly.length >= 3 && hM < 55 && !isSoftwareGl) {
+            // Everything else with a mapped outline is built from its real shape
+            footprintList.push(b);
           } else if (hM >= 55) {
             skyList.push(b);
           } else if (hM >= 18) {
@@ -1515,6 +1528,94 @@ export function createWorldObjectsManager(
         populateTier(midList, midriseMat, 'mid', true);
         populateTier(lowList, lowriseMat, 'low', false);
         populateTier(houseList, houseMat, 'house', false);
+
+        // Real-outline buildings: walls follow the OSM polygon, compact houses get gabled roofs.
+        if (footprintList.length > 0) {
+          const fb = createFootprintBuilder();
+          const wallPalette: Array<[number, number, number]> = [
+            [0.86, 0.82, 0.74],
+            [0.9, 0.88, 0.84],
+            [0.78, 0.72, 0.64],
+            [0.82, 0.8, 0.78],
+            [0.88, 0.8, 0.68],
+            [0.7, 0.68, 0.66],
+          ];
+          const roofPalette: Array<[number, number, number]> = [
+            [0.58, 0.3, 0.22],
+            [0.42, 0.4, 0.4],
+            [0.5, 0.34, 0.27],
+            [0.34, 0.32, 0.34],
+            [0.62, 0.36, 0.26],
+          ];
+          for (let i = 0; i < footprintList.length; i++) {
+            const b = footprintList[i];
+            const lxC = (b.cx - 0.5) * tileSizeM;
+            const lzC = (b.cz - 0.5) * tileSizeM;
+            const wxC = centerX + lxC;
+            const wzC = centerZ + lzC;
+            if (isOnRunwaySurface(wxC, wzC) || iconicLandmarks.isWithinExclusionZone(wxC, wzC)) continue;
+
+            const groundY = sampleGroundY(wxC, wzC);
+            const hM = Math.max(3.2, b.heightM - b.minHeightM);
+            const baseY = groundY + b.minHeightM;
+            const isHouse = hM <= 10;
+            const pts: Array<[number, number]> = b.poly!.map(([px, pz]) => [
+              (px - 0.5) * tileSizeM,
+              (pz - 0.5) * tileSizeM,
+            ]);
+
+            const hash = Math.abs(Math.sin(b.cx * 9301.7 + b.cz * 4973.3));
+            let wall = wallPalette[Math.floor(hash * wallPalette.length) % wallPalette.length];
+            if (b.color) {
+              const tc = new THREE.Color(b.color).lerp(new THREE.Color('#cbd5e1'), 0.22);
+              wall = [tc.r, tc.g, tc.b];
+            }
+            const roof = roofPalette[Math.floor(hash * 977) % roofPalette.length];
+
+            const ok = addFootprintBuilding(fb, {
+              pts,
+              baseY,
+              wallH: hM,
+              skirt: 2.5,
+              wallColor: wall,
+              roofColor: isHouse ? roof : [0.46, 0.46, 0.48],
+              allowGable: isHouse,
+            });
+            if (!ok) continue;
+
+            let minPx = Infinity;
+            let maxPx = -Infinity;
+            let minPz = Infinity;
+            let maxPz = -Infinity;
+            for (const [x, z] of pts) {
+              if (x < minPx) minPx = x;
+              if (x > maxPx) maxPx = x;
+              if (z < minPz) minPz = z;
+              if (z > maxPz) maxPz = z;
+            }
+            entry.colliders.push({
+              id: `${key}:fp:${i}`,
+              minX: centerX + minPx,
+              maxX: centerX + maxPx,
+              minZ: centerZ + minPz,
+              maxZ: centerZ + maxPz,
+              baseY,
+              topY: baseY + hM,
+            });
+          }
+          if (fb.positions.length > 0) {
+            const geo = new THREE.BufferGeometry();
+            geo.setAttribute('position', new THREE.Float32BufferAttribute(fb.positions, 3));
+            geo.setAttribute('normal', new THREE.Float32BufferAttribute(fb.normals, 3));
+            geo.setAttribute('color', new THREE.Float32BufferAttribute(fb.colors, 3));
+            geo.computeBoundingSphere();
+            const fpMesh = new THREE.Mesh(geo, footprintMat);
+            fpMesh.frustumCulled = false;
+            fpMesh.castShadow = false;
+            fpMesh.receiveShadow = !isSoftwareGl;
+            group.add(fpMesh);
+          }
+        }
 
         // Stepped Upper Skyscraper Crowns
         if (setbackCrowns.length > 0) {
@@ -2081,6 +2182,7 @@ export function createWorldObjectsManager(
     lowriseMat.dispose();
     houseMat.dispose();
     pitchedRoofMat.dispose();
+    footprintMat.dispose();
     roofMechanicalMat.dispose();
     helipadMat.dispose();
     spireMat.dispose();

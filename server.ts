@@ -217,10 +217,6 @@ async function startServer() {
           // Skip clipped tiny edge slivers outside [0, ext]
           if (maxX < 0 || minX > ext || maxY < 0 || minY > ext) continue;
 
-          const cx = (minX + maxX) * 0.5 / ext;
-          const cz = (minY + maxY) * 0.5 / ext;
-          const halfW = Math.max(0.002, (maxX - minX) * 0.5 / ext);
-          const halfD = Math.max(0.002, (maxY - minY) * 0.5 / ext);
           const heightM = Math.max(3.4, Number(props.render_height ?? 5.0));
           const minHeightM = Math.max(0, Number(props.render_min_height ?? 0));
 
@@ -237,8 +233,32 @@ async function startServer() {
             }
           }
 
+          // Oriented bounding box: measure the footprint in the rotated frame so the box
+          // matches the real building instead of the (larger) axis-aligned bounding box.
+          const cosA = Math.cos(angleRad);
+          const sinA = Math.sin(angleRad);
+          let minU = Infinity;
+          let maxU = -Infinity;
+          let minV = Infinity;
+          let maxV = -Infinity;
+          for (const pt of outer) {
+            const u = pt.x * cosA + pt.y * sinA;
+            const v = -pt.x * sinA + pt.y * cosA;
+            if (u < minU) minU = u;
+            if (u > maxU) maxU = u;
+            if (v < minV) minV = v;
+            if (v > maxV) maxV = v;
+          }
+          const midU = (minU + maxU) * 0.5;
+          const midV = (minV + maxV) * 0.5;
+          const cx = (midU * cosA - midV * sinA) / ext;
+          const cz = (midU * sinA + midV * cosA) / ext;
+          const halfW = Math.max(0.0005, (maxU - minU) * 0.5 / ext);
+          const halfD = Math.max(0.0005, (maxV - minV) * 0.5 / ext);
+
+          // Keep the true footprint polygon for every building with a reasonable vertex count
           let poly: Array<[number, number]> | undefined;
-          if (heightM >= 14 && outer.length >= 4 && outer.length <= 26) {
+          if (outer.length >= 4 && outer.length <= 29) {
             poly = outer.slice(0, -1).map((pt) => [
               Number((pt.x / ext).toFixed(4)),
               Number((pt.y / ext).toFixed(4)),
@@ -257,12 +277,12 @@ async function startServer() {
             poly,
           });
         }
-        // Preserve tallest landmarks AND uniformly sample low-rise neighborhoods across the entire tile (cap 900)
-        if (buildings.length > 900) {
+        // Preserve tallest landmarks AND uniformly sample low-rise neighborhoods across the entire tile (cap 1600)
+        if (buildings.length > 1600) {
           const tall = buildings.filter((b) => b.heightM >= 18).sort((a, b) => b.heightM - a.heightM);
           const low = buildings.filter((b) => b.heightM < 18);
-          const keptTall = tall.slice(0, 340);
-          const lowBudget = 900 - keptTall.length;
+          const keptTall = tall.slice(0, 500);
+          const lowBudget = 1600 - keptTall.length;
           const keptLow: ParsedBuilding[] = [];
           if (low.length <= lowBudget) {
             keptLow.push(...low);

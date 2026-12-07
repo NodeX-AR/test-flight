@@ -86,6 +86,7 @@ export interface ThreeFlightController {
 }
 
 const TILE_ZOOM = 14;
+const TILE_OVERSCAN = 1.008; // mesh is slightly larger than the tile to hide seams; UVs/DEM are remapped to match
 const TILE_RADIUS = 3; // 7x7 high-detail z14 core (~17km x 17km)
 const FAR_ZOOM = 12;
 const HORIZON_ZOOM = 10;
@@ -424,7 +425,7 @@ export function createThreeFlightController(
   const terrainGroup = new THREE.Group();
   scene.add(terrainGroup);
 
-  const DEM_SEGMENTS = isSoftwareGl ? 18 : 88;
+  const DEM_SEGMENTS = isSoftwareGl ? 18 : 112;
   const FAR_RADIUS = isSoftwareGl ? 2 : 4; // 9x9 z12 (~86km x 86km)
   const FAR_SEGMENTS = isSoftwareGl ? 10 : 28;
   const HORIZON_RADIUS = isSoftwareGl ? 1 : 2; // 5x5 z10 (~195km x 195km)
@@ -452,29 +453,34 @@ export function createThreeFlightController(
 
   const terrainTimeUniform = { value: 0 };
 
+  // Bilinear Terrarium sample; fx/fy are fractions (0..1) across the true tile, size is the image side in px
+  const sampleDemBilinear = (data: Uint8ClampedArray, size: number, fx: number, fy: number): number => {
+    const px = Math.min(size - 1, Math.max(0, fx * size - 0.5));
+    const py = Math.min(size - 1, Math.max(0, fy * size - 0.5));
+    const x0 = Math.floor(px);
+    const y0 = Math.floor(py);
+    const x1 = Math.min(size - 1, x0 + 1);
+    const y1 = Math.min(size - 1, y0 + 1);
+    const tx = px - x0;
+    const ty = py - y0;
+    const at = (x: number, y: number): number => {
+      const i = (y * size + x) * 4;
+      return decodeTerrariumElevationMeters(data[i], data[i + 1], data[i + 2]);
+    };
+    const a = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * tx;
+    const b = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * tx;
+    return a + (b - a) * ty;
+  };
+
   const applyElevGridToTile = (entry: LoadedTileEntry) => {
     if (!entry.elevGrid || entry.disposed) return;
     const base = baselineElevationM ?? 0;
     const pos = entry.geometry.attributes.position as THREE.BufferAttribute;
     const count = pos.count;
-    const side = entry.elevSize;
-    const planeSize = entry.tileSizeM * 1.008;
     for (let i = 0; i < count; i++) {
       const rawElev = entry.elevGrid[i] ?? 0;
       const baseH = Math.max(0, rawElev - base);
-      let relief = 0;
-      if (entry.zoom === TILE_ZOOM && baseH > 12) {
-        const col = i % side;
-        const row = Math.floor(i / side);
-        const wx = entry.centerX + (col / entry.segments - 0.5) * planeSize;
-        const wz = entry.centerZ + (row / entry.segments - 0.5) * planeSize;
-        const hillBlend = Math.min(1, (baseH - 12) / 36);
-        relief =
-          (Math.sin(wx * 0.017 + wz * 0.013) * 1.3 +
-            Math.cos(wx * 0.041 - wz * 0.037) * 0.75) *
-          hillBlend;
-      }
-      pos.setY(i, baseH + relief + entry.yOffset);
+      pos.setY(i, baseH + entry.yOffset);
     }
     pos.needsUpdate = true;
     entry.geometry.computeVertexNormals();
@@ -527,8 +533,9 @@ export function createThreeFlightController(
       const dx = x - entry.centerX;
       const dz = z - entry.centerZ;
       if (Math.abs(dx) <= half && Math.abs(dz) <= half) {
-        const u = THREE.MathUtils.clamp((dx + half) / entry.tileSizeM, 0, 1);
-        const v = THREE.MathUtils.clamp((dz + half) / entry.tileSizeM, 0, 1);
+        const planeSize = entry.tileSizeM * TILE_OVERSCAN;
+        const u = THREE.MathUtils.clamp(dx / planeSize + 0.5, 0, 1);
+        const v = THREE.MathUtils.clamp(dz / planeSize + 0.5, 0, 1);
         const side = entry.elevSize;
         const fx = u * (side - 1);
         const fy = v * (side - 1);
@@ -676,11 +683,10 @@ export function createThreeFlightController(
             let minElev = Infinity;
 
             for (let row = 0; row < side; row++) {
-              const py = Math.min(511, Math.round((row / entry.segments) * 511));
+              const fy = THREE.MathUtils.clamp((row / entry.segments - 0.5) * TILE_OVERSCAN + 0.5, 0, 1);
               for (let col = 0; col < side; col++) {
-                const px = Math.min(511, Math.round((col / entry.segments) * 511));
-                const idx = (py * 512 + px) * 4;
-                const elev = decodeTerrariumElevationMeters(data[idx], data[idx + 1], data[idx + 2]);
+                const fx = THREE.MathUtils.clamp((col / entry.segments - 0.5) * TILE_OVERSCAN + 0.5, 0, 1);
+                const elev = sampleDemBilinear(data, 512, fx, fy);
                 elevGrid[row * side + col] = elev;
                 if (elev < minElev) minElev = elev;
               }
@@ -733,9 +739,9 @@ export function createThreeFlightController(
       existing.centerZ = centerZ;
       existing.mesh.position.set(centerX, 0, centerZ);
       if (zoom === TILE_ZOOM) {
-        if (distFromCenter === 0 && existing.hiResZoom < 16) {
+        if (distFromCenter <= 1 && existing.hiResZoom < 16) {
           upgradeTileToMosaic(existing, 16);
-        } else if (distFromCenter === 1 && existing.hiResZoom < 15) {
+        } else if (distFromCenter === 2 && existing.hiResZoom < 15) {
           upgradeTileToMosaic(existing, 15);
         }
       }
@@ -743,20 +749,32 @@ export function createThreeFlightController(
     }
 
     const geometry = new THREE.PlaneGeometry(
-      tileSizeM * 1.008,
-      tileSizeM * 1.008,
+      tileSizeM * TILE_OVERSCAN,
+      tileSizeM * TILE_OVERSCAN,
       segments,
       segments,
     );
     geometry.rotateX(-Math.PI / 2);
+    // The mesh is wider than the tile; stretch UVs past 0..1 (clamped) so imagery stays geo-aligned
+    {
+      const uv = geometry.attributes.uv as THREE.BufferAttribute;
+      for (let k = 0; k < uv.count; k++) {
+        uv.setXY(
+          k,
+          (uv.getX(k) - 0.5) * TILE_OVERSCAN + 0.5,
+          (uv.getY(k) - 0.5) * TILE_OVERSCAN + 0.5,
+        );
+      }
+      uv.needsUpdate = true;
+    }
 
     const croppedParentTex = tryCreateParentCroppedTexture(zoom, wrappedX, ty);
     // Matte natural Earth material: envMapIntensity = 0 & metalness = 0 kills studio metallic sheen completely
     const material = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: croppedParentTex ?? placeholderTex,
-      bumpMap: zoom === TILE_ZOOM ? microBumpTex : null,
-      bumpScale: zoom === TILE_ZOOM ? 4.2 : 0,
+      bumpMap: null,
+      bumpScale: 0,
       roughness: 0.96,
       metalness: 0.0,
       envMapIntensity: 0.0,
@@ -810,19 +828,10 @@ export function createThreeFlightController(
             float terrainWaterMask = (1.0 - smoothstep(0.0, 2.2, vWorldTerrainPos.y))
               * smoothstep(0.035, 0.14, diffuseColor.b - diffuseColor.r)
               * smoothstep(0.12, 0.25, diffuseColor.b);
-            float grain = terrainFbm(vWorldTerrainPos.xz * 0.025);
-            float micro = terrainFbm(vWorldTerrainPos.xz * 0.16);
-            float slopeRock = 1.0 - smoothstep(0.62, 0.91, abs(vNormal.y));
-            float strata = sin(vWorldTerrainPos.y * 0.2 + grain * 4.5) * 0.5 + 0.5;
-            vec3 rockCol = mix(vec3(0.22, 0.20, 0.18), vec3(0.35, 0.32, 0.29), strata);
-            diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.62 + rockCol * 0.4, slopeRock * 0.8);
-            float landMod = 0.84 + grain * 0.24 + micro * 0.11;
             float wavePattern = sin(vWorldTerrainPos.x * 0.085 + uTerrainTime * 1.4 + vWorldTerrainPos.z * 0.06)
               * cos(vWorldTerrainPos.z * 0.095 - uTerrainTime * 1.15);
             vec3 waterColor = diffuseColor.rgb * vec3(0.76, 0.88, 0.98) + vec3(0.02, 0.04, 0.06) * max(0.0, wavePattern);
-            diffuseColor.rgb = mix(diffuseColor.rgb * landMod, waterColor, terrainWaterMask);
-            float snowBand = smoothstep(1850.0, 2650.0, vWorldTerrainPos.y) * smoothstep(0.58, 0.88, abs(vNormal.y));
-            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.88, 0.91, 0.95), snowBand * 0.72);
+            diffuseColor.rgb = mix(diffuseColor.rgb, waterColor, terrainWaterMask);
             `,
           )
           .replace(
@@ -836,19 +845,11 @@ export function createThreeFlightController(
             '#include <normal_fragment_maps>',
             `
             #include <normal_fragment_maps>
-            float eps = 3.5;
-            float hC = terrainFbm(vWorldTerrainPos.xz * 0.06);
-            float hX = terrainFbm((vWorldTerrainPos.xz + vec2(eps, 0.0)) * 0.06);
-            float hZ = terrainFbm((vWorldTerrainPos.xz + vec2(0.0, eps)) * 0.06);
             float waveGradX = sin(vWorldTerrainPos.x * 0.14 + uTerrainTime * 1.7) * 0.16;
             float waveGradZ = cos(vWorldTerrainPos.z * 0.16 - uTerrainTime * 1.35) * 0.16;
-            vec3 reliefWorld = vec3(
-              mix((hC - hX) * 0.62, waveGradX, terrainWaterMask),
-              0.0,
-              mix((hC - hZ) * 0.62, waveGradZ, terrainWaterMask)
-            );
+            vec3 reliefWorld = vec3(waveGradX * terrainWaterMask, 0.0, waveGradZ * terrainWaterMask);
             vec3 reliefView = normalize((viewMatrix * vec4(reliefWorld, 0.0)).xyz + normal * 0.0001);
-            normal = normalize(normal + reliefView * 0.42);
+            normal = normalize(normal + reliefView * 0.42 * step(0.001, terrainWaterMask));
             `,
           );
       };
@@ -909,9 +910,9 @@ export function createThreeFlightController(
         if (prev) prev.dispose();
       }
       if (zoom === TILE_ZOOM) {
-        if (distFromCenter === 0) {
+        if (distFromCenter <= 1) {
           upgradeTileToMosaic(entry, 16);
-        } else if (distFromCenter === 1) {
+        } else if (distFromCenter === 2) {
           upgradeTileToMosaic(entry, 15);
         }
       }
@@ -930,11 +931,10 @@ export function createThreeFlightController(
       let minElev = Infinity;
 
       for (let row = 0; row < side; row++) {
-        const py = Math.min(255, Math.round((row / segments) * 255));
+        const fy = THREE.MathUtils.clamp((row / segments - 0.5) * TILE_OVERSCAN + 0.5, 0, 1);
         for (let col = 0; col < side; col++) {
-          const px = Math.min(255, Math.round((col / segments) * 255));
-          const idx = (py * 256 + px) * 4;
-          const elev = decodeTerrariumElevationMeters(data[idx], data[idx + 1], data[idx + 2]);
+          const fx = THREE.MathUtils.clamp((col / segments - 0.5) * TILE_OVERSCAN + 0.5, 0, 1);
+          const elev = sampleDemBilinear(data, 256, fx, fy);
           elevGrid[row * side + col] = elev;
           if (elev < minElev) minElev = elev;
         }
